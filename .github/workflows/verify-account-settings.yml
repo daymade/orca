@@ -1,0 +1,68 @@
+name: Account settings desktop verification
+on:
+  push:
+    branches: [account-settings-mac-47ba1801]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Accounts 87579 87580 87581 87596 87597 87598 87599 87600 87695 87601 87639 87696 95358 87617 95236 94494
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_TELEMETRY_DISABLED: '1'
+      ORCA_BUILD_OUTPUT_CACHE: '0'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Prepare synthetic cases
+        run: |
+          mkdir -p "$RUNNER_TEMP/driver" "$RUNNER_TEMP/fixture"
+          cp config/scripts/verify-accounts/{run.cjs,mock.cjs,windows.swift} "$RUNNER_TEMP/driver/"
+          git checkout --detach 47ba18015154caa2b40d57feccbd5c318d2364f3
+          swiftc "$RUNNER_TEMP/driver/windows.swift" -o "$RUNNER_TEMP/driver/windows"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: electron
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Build the desktop
+        env:
+          RUNNER_ENVIRONMENT_KIND: ${{ runner.environment }}
+        run: |
+          pnpm run build:electron-vite --mode e2e > "$RUNNER_TEMP/build.log" 2>&1
+      - name: Keep only clean build outputs
+        id: safe
+        run: |
+          python3 - <<'PYTHON'
+          import os, pathlib
+          out = pathlib.Path('out')
+          assert out.is_dir() and not out.is_symlink()
+          private = [os.environ[k].encode() for k in ['HOME','RUNNER_TEMP','GITHUB_WORKSPACE','TMPDIR']] + [b'BEGIN PRIVATE KEY']
+          for file in out.rglob('*'):
+              if file.is_symlink() or (not file.is_dir() and not file.is_file()):
+                  break
+              if file.is_file():
+                  data = file.read_bytes()
+                  if any(s in data for s in private):
+                      break
+          else:
+              with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+                  print('clean=true',file=f)
+          PYTHON
+      - name: Pack clean outputs
+        if: steps.safe.outputs.clean == 'true'
+        run: tar -cf "$RUNNER_TEMP/desktop.tar" out
+      - uses: actions/upload-artifact@v7
+        if: steps.safe.outputs.clean == 'true'
+        with:
+          name: desktop-47ba1801515
+          path: ${{ runner.temp }}/desktop.tar
+          retention-days: 1
+      - name: Verify synthetic account settings
+        env:
+          RUNNER_ENVIRONMENT_KIND: ${{ runner.environment }}
+        run: node "$RUNNER_TEMP/driver/run.cjs" "$RUNNER_TEMP/fixture" fresh 9467
